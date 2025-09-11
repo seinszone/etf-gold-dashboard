@@ -1,83 +1,61 @@
 import streamlit as st
 import yfinance as yf
-import requests
 import pandas as pd
-import plotly.graph_objs as go
+import time
 
-# -----------------------------------------
-# SETTINGS
-# -----------------------------------------
-st.set_page_config(page_title="ETF & Gold Dashboard", layout="wide")
-st.title("📊 ETF, Gold & AI16z Dashboard")
+# --- Einstellungen ---
+TICKERS = {
+    "Blockchain ETFs": ["BLOK", "LEGR", "KOIN"],  # Beispiele
+    "Gold": ["GLD", "IAU"]
+}
 
-# ETF-Watchlists
-blockchain_etfs = ["IBIT", "ARKB", "BTCE", "BLCN"]
-gold_etfs = ["GLD", "IAU", "PAXG", "SGOL"]
-crypto_coins = {"AI16z": "ai16z", "Bitcoin": "bitcoin", "Ethereum": "ethereum"}
+st.set_page_config(page_title="ETF & Gold Live Dashboard", layout="wide")
+st.title("📊 ETF & Gold Live-Tracking mit Pivot-Levels")
 
-# -----------------------------------------
-# FETCH ETF DATA
-# -----------------------------------------
-def fetch_etf_data(tickers):
-    data = yf.download(tickers, period="1mo", interval="1d")
-    closes = data["Close"]
-    return closes
+# --- Refresh-Rate ---
+refresh_rate = st.sidebar.slider("🔄 Refresh-Rate (Sekunden)", 30, 300, 60, step=30)
 
-st.subheader("📌 Blockchain ETFs")
-blockchain_df = fetch_etf_data(blockchain_etfs)
-st.line_chart(blockchain_df)
+@st.cache_data(ttl=300)
+def load_data(tickers):
+    data = {}
+    for t in tickers:
+        try:
+            df = yf.download(t, period="5d", interval="15m", progress=False)
+            if not df.empty:
+                data[t] = df
+        except Exception:
+            pass
+    return data
 
-st.subheader("🥇 Gold ETFs")
-gold_df = fetch_etf_data(gold_etfs)
-st.line_chart(gold_df)
-
-# -----------------------------------------
-# FETCH CRYPTO DATA (CoinGecko)
-# -----------------------------------------
-def fetch_crypto_price(coin_id):
-    url = f"https://api.coingecko.com/api/v3/simple/price?ids={coin_id}&vs_currencies=usd"
-    try:
-        r = requests.get(url).json()
-        return r[coin_id]["usd"]
-    except:
-        return None
-
-st.subheader("🔹 Krypto-Livepreise")
-crypto_prices = {}
-for name, cid in crypto_coins.items():
-    crypto_prices[name] = fetch_crypto_price(cid)
-
-crypto_df = pd.DataFrame.from_dict(crypto_prices, orient="index", columns=["USD-Preis"])
-st.table(crypto_df)
-
-# -----------------------------------------
-# PIVOT-LEVELS
-# -----------------------------------------
 def calculate_pivots(df):
-    pivots = {}
-    for ticker in df.columns:
-        last_candle = df[ticker].dropna().iloc[-1]
-        high = df[ticker].max()
-        low = df[ticker].min()
-        pivot = (high + low + last_candle) / 3
-        pivots[ticker] = pivot
-    return pd.DataFrame.from_dict(pivots, orient="index", columns=["Pivot-Level"])
+    """ Berechnet Pivot-Levels aus letzter Candle """
+    if df.empty:
+        return None
+    last = df.iloc[-1]
+    high, low, close = last["High"], last["Low"], last["Close"]
+    pivot = (high + low + close) / 3
+    r1 = 2 * pivot - low
+    s1 = 2 * pivot - high
+    return {"Pivot": round(pivot, 2), "R1": round(r1, 2), "S1": round(s1, 2)}
 
-st.subheader("🎯 Pivot-Levels (AI16z & ETFs)")
-pivots_df = calculate_pivots(blockchain_df.join(gold_df, how="outer"))
-st.table(pivots_df)
+# --- Daten laden ---
+all_data = load_data([t for group in TICKERS.values() for t in group])
 
-# -----------------------------------------
-# HEATMAP
-# -----------------------------------------
-st.subheader("🔥 Kapitalfluss-Heatmap")
-returns = (blockchain_df.pct_change().mean() * 100).append(gold_df.pct_change().mean() * 100)
-fig = go.Figure(data=go.Heatmap(
-    z=[returns.values],
-    x=returns.index,
-    y=["Kapitalzufluss %"],
-    colorscale="RdYlGn"
-))
-st.plotly_chart(fig, use_container_width=True)
+# --- Anzeige ---
+for group, tickers in TICKERS.items():
+    st.subheader(group)
+    for t in tickers:
+        if t in all_data:
+            pivots = calculate_pivots(all_data[t])
+            if pivots:
+                last_price = all_data[t].iloc[-1]["Close"]
+                col1, col2 = st.columns(2)
+                col1.metric(t, f"{last_price:.2f} USD")
+                col2.json(pivots)
+        else:
+            st.error(f"⚠️ Keine Daten für {t}")
 
-st.success("✅ Dashboard fertig geladen! Einfach oben in Streamlit Cloud deployen.")
+# --- Refresh Feedback ---
+st.success(f"✅ Letztes Update: {time.strftime('%H:%M:%S')}")
+time.sleep(refresh_rate)
+st.experimental_rerun()
